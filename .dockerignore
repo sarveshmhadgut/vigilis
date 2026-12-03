@@ -10,8 +10,8 @@ venv/
 .git
 .gitignore
 .vscode
-artifacts/
+files/artifacts/
 logs/
 notebooks/
 tests/
-dataset/
+files/dataset/

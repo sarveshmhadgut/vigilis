@@ -1,12 +1,24 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
+    name: Lint, Type Check & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -22,16 +34,19 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: Check code formatting (ruff)
-        run: uvx ruff format --check .
+        run: uv run ruff format --check .
+
+      - name: Check import sorting (ruff)
+        run: uv run ruff check --select I .
 
       - name: Lint code (ruff)
-        run: uvx ruff check .
+        run: uv run ruff check .
 
       - name: Type check (mypy)
-        run: uvx mypy . --explicit-package-bases --ignore-missing-imports
+        run: uv run mypy . --explicit-package-bases --ignore-missing-imports
 
       - name: Run tests (pytest)
         env:
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          LANGCHAIN_API_KEY: ${{ secrets.LANGCHAIN_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || 'goofy-ahh-google-key' }}
+          LANGCHAIN_API_KEY: ${{ secrets.LANGCHAIN_API_KEY || 'goofy-ahh-langchain-key' }}
         run: uv run pytest tests

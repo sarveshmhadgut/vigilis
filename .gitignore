@@ -1,22 +1,76 @@
-# Python-generated files
+# Byte-compiled / optimized / DLL files
 __pycache__/
-*.py[oc]
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Distribution / packaging
 build/
+develop-eggs/
 dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
 wheels/
-*.egg-info
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+pip-wheel-metadata/
 
 # Virtual environments
-.venv
-.vscode
-dataset/
-logs/
-artifacts/
-.env
-.DS_Store
-DOCKER_INSTRUCTIONS.md
+.venv/
+venv/
+env/
+ENV/
 
-# Tool caches
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+credentials.json
+
+# Testing, coverage & static analysis
+.pytest_cache/
 .ruff_cache/
 .mypy_cache/
-.pytest_cache/
+.dmypy.json
+dmypy.json
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
+*.cover
+*.py,cover
+.hypothesis/
+
+# Notebooks, logs & project data
+.ipynb_checkpoints/
+logs/
+*.log
+files/dataset/
+files/artifacts/
+.cache/
+
+# OS & IDEs
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

@@ -1,35 +1,67 @@
-FROM python:3.12-slim-bookworm
+# syntax=docker/dockerfile:1.7
 
-# Copy uv from the official image
+# ------------------------------------------------------------------------------
+# Stage 1: Build & Dependency Resolution
+# ------------------------------------------------------------------------------
+FROM python:3.14-slim-bookworm AS builder
+
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# Set working directory
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONUNBUFFERED=1
+
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends gcc && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
 
-# Copy dependency files
-COPY pyproject.toml .
-# (Optional) COPY uv.lock .
+COPY pyproject.toml uv.lock ./
 
-# Install dependencies into the system python environment
-RUN uv pip install --system -r pyproject.toml
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-dev
 
-# Copy application code
-COPY README.md .
-COPY app/ app/
-COPY processors/ processors/
-COPY models/ models/
-COPY utils/ utils/
-COPY main.py .
-COPY .project-root .
+COPY README.md ./
+COPY config/ config/
+COPY src/ src/
+COPY files/models/ files/models/
 
-# Expose port
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
+
+# ------------------------------------------------------------------------------
+# Stage 2: Hardened Minimal Runtime
+# ------------------------------------------------------------------------------
+FROM python:3.14-slim-bookworm AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    dumb-init \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -g 10001 appgroup && \
+    useradd -u 10001 -g appgroup -s /sbin/nologin -d /app appuser
+
+WORKDIR /app
+
+COPY --from=builder --chown=appuser:appgroup /app/.venv /app/.venv
+COPY --from=builder --chown=appuser:appgroup /app/pyproject.toml /app/README.md ./
+COPY --from=builder --chown=appuser:appgroup /app/config /app/config
+COPY --from=builder --chown=appuser:appgroup /app/src /app/src
+COPY --from=builder --chown=appuser:appgroup /app/files/models /app/files/models
+
+RUN mkdir -p /app/logs && chown -R appuser:appgroup /app
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+USER appuser
+
 EXPOSE 8000
 
-# Environment variables
-ENV PYTHONUNBUFFERED=1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')" || exit 1
 
-# Run the application
-CMD ["uvicorn", "app.app:app", "--host", "0.0.0.0", "--port", "8000"]
+ENTRYPOINT ["dumb-init", "--"]
+CMD ["uvicorn", "vigilis.app.app:app", "--host", "0.0.0.0", "--port", "8000"]

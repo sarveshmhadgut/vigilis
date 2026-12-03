@@ -2,21 +2,22 @@ import logging
 import os
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 import colorlog
 from from_root import from_root
 
 
-def fallback_from_root() -> str:
-    return os.getcwd()
+def _get_project_root() -> str:
+    try:
+        return str(from_root())
+    except Exception:
+        return str(Path(__file__).resolve().parents[3])
 
 
 def get_current_timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
 
-
-# Uncomment the line below if your from_root works; otherwise use fallback
-# from_root: Callable[[], str] = fallback_from_root
 
 LOGS_DIR: str = "logs"
 LOG_FILE_FORMAT: str = f"{get_current_timestamp()}.log"
@@ -24,8 +25,7 @@ LOG_FILE_FORMAT: str = f"{get_current_timestamp()}.log"
 maxBytes: int = 5 * 1024 * 1024  # 5 MB
 backupCount: int = 4
 
-logs_dirpath: str = os.path.join(from_root(), LOGS_DIR)
-os.makedirs(logs_dirpath, exist_ok=True)
+logs_dirpath: str = os.path.join(_get_project_root(), LOGS_DIR)
 log_filepath: str = os.path.join(logs_dirpath, LOG_FILE_FORMAT)
 
 
@@ -51,11 +51,6 @@ def config_logger() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-    # Suppress FutureWarnings
-    import warnings
-
-    warnings.simplefilter(action="ignore", category=FutureWarning)
-
     file_format: logging.Formatter = logging.Formatter(
         "[ %(asctime)s ] %(name)s - %(levelname)s - %(message)s"
     )
@@ -78,12 +73,19 @@ def config_logger() -> None:
         console_handler.setFormatter(console_format)
         logger.addHandler(console_handler)
 
-        file_handler: RotatingFileHandler = RotatingFileHandler(
-            log_filepath, maxBytes=maxBytes, backupCount=backupCount, encoding="utf-8"
-        )
-        file_handler.setLevel(logging.INFO)
-        file_handler.setFormatter(file_format)
-        logger.addHandler(file_handler)
+        try:
+            os.makedirs(logs_dirpath, exist_ok=True)
+            file_handler: RotatingFileHandler = RotatingFileHandler(
+                log_filepath,
+                maxBytes=maxBytes,
+                backupCount=backupCount,
+                encoding="utf-8",
+            )
+            file_handler.setLevel(logging.INFO)
+            file_handler.setFormatter(file_format)
+            logger.addHandler(file_handler)
+        except OSError as e:
+            logger.warning(f"File logging disabled ({logs_dirpath}): {e}")
 
 
 config_logger()

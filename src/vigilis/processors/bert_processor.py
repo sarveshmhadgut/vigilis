@@ -1,17 +1,13 @@
-import os
 import pickle
-import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import pandas as pd
-from numpy import ndarray
 from sentence_transformers import SentenceTransformer
 from sklearn.metrics import accuracy_score
 
-from utils.logger import logging
-
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from vigilis.utils.config import load_yaml_config
+from vigilis.utils.logger import logging
 
 
 class BertProcessor:
@@ -29,13 +25,21 @@ class BertProcessor:
         """
         Initializes the BertProcessor by loading the pre-trained model and classifier.
         """
-        self.LABEL_MAP: Dict[int, str] = {
+        self.LABEL_MAP: dict[int, str] = {
             0: "Critical Error",
             1: "Error",
             2: "HTTP Status",
             3: "Resource Usage",
             4: "Security Alert",
         }
+        bert_cfg: dict[str, Any] = load_yaml_config("params.yml").get("bert", {})
+        self.model_name: str = str(bert_cfg.get("model_name", "all-MiniLM-L6-v2"))
+        self.model_relpath: str = str(
+            bert_cfg.get("model_path", "files/models/model.pkl")
+        )
+        self.confidence_threshold: float = float(
+            bert_cfg.get("confidence_threshold", 0.5)
+        )
         self.transformer: Any = None
         self.clf: Any = None
         self._load_models()
@@ -49,14 +53,13 @@ class BertProcessor:
             Exception: If loading the models fails.
         """
         try:
-            models_dir: Path = Path(__file__).parent.parent / "models"
-            model_path: Path = models_dir / "model.pkl"
+            model_path: Path = Path(__file__).resolve().parents[3] / self.model_relpath
 
             if not model_path.exists():
                 logging.error(f"Model file not found at {model_path}")
                 raise FileNotFoundError(f"Model file not found at {model_path}")
 
-            self.transformer = SentenceTransformer("all-MiniLM-L6-v2")
+            self.transformer = SentenceTransformer(self.model_name)
 
             with open(model_path, "rb") as f:
                 self.clf = pickle.load(f)
@@ -64,6 +67,15 @@ class BertProcessor:
         except Exception as e:
             logging.error(f"Failed to load BERT models: {e}", exc_info=True)
             raise
+
+    def _label_from_proba_row(self, row: Any) -> str:
+        """Map a single class-probability row to a label using the confidence gate."""
+        if row.max() < self.confidence_threshold:
+            return "Unclassified"
+        best_pos: int = int(row.argmax())
+        classes = getattr(self.clf, "classes_", None)
+        label_index: int = int(classes[best_pos]) if classes is not None else best_pos
+        return self.LABEL_MAP.get(label_index, "Unclassified")
 
     def classify(self, message: str) -> str:
         """
@@ -74,31 +86,41 @@ class BertProcessor:
 
         Returns:
             str: The category label if a match is found with high confidence, otherwise "Unclassified".
-
-        Raises:
-            Exception: Captures and logs any unexpected errors during processing.
         """
         try:
             if not self.transformer or not self.clf:
                 return "Unclassified"
 
-            embeddings: ndarray = self.transformer.encode(
-                [message], show_progress_bar=False
-            )
-
+            embeddings = self.transformer.encode([message], show_progress_bar=False)
             proba: Any = self.clf.predict_proba(embeddings)
-            max_proba: Any = proba.max()
-
-            if max_proba < 0.5:
-                return "Unclassified"
-
-            label_index: int = int(self.clf.predict(embeddings)[0])
-
-            return self.LABEL_MAP.get(label_index, "Unclassified")
+            return self._label_from_proba_row(proba[0])
 
         except Exception as e:
-            logging.info(f"Error in BertProcessor: {e}", exc_info=True)
+            logging.error(f"Error in BertProcessor: {e}", exc_info=True)
             return "Unclassified"
+
+    def classify_batch(self, messages: list[str]) -> list[str]:
+        """
+        Classifies a batch of log messages in a single vectorized embedding and scoring pass.
+
+        Args:
+            messages (list[str]): Log message strings to classify.
+
+        Returns:
+            list[str]: Category labels aligned with input messages.
+        """
+        if not messages:
+            return []
+        if not self.transformer or not self.clf:
+            return ["Unclassified"] * len(messages)
+
+        try:
+            embeddings = self.transformer.encode(messages, show_progress_bar=False)
+            proba: Any = self.clf.predict_proba(embeddings)
+            return [self._label_from_proba_row(row) for row in proba]
+        except Exception as e:
+            logging.error(f"Error in BertProcessor batch: {e}", exc_info=True)
+            return ["Unclassified"] * len(messages)
 
 
 def main() -> None:
@@ -107,13 +129,12 @@ def main() -> None:
     """
     processor: BertProcessor = BertProcessor()
 
-    df = pd.read_csv("dataset/syn_logs_5k.csv")
+    df = pd.read_csv("files/dataset/syn_logs_5k.csv")
     bert_df = df[df["complexity"] == "bert"]
 
     y_hat = bert_df["log_message"].apply(processor.classify)
     y_test = bert_df["target_label"]
 
-    unclassified = (y_hat == "Unclassified").sum()
     print(f"BERT Accuracy: {accuracy_score(y_test, y_hat) * 100:.2f}%")
 
 

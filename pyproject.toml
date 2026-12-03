@@ -3,7 +3,7 @@ name = "vigilis"
 version = "0.1.0"
 description = "Tiered log classification using Regex, BERT, and LLM with a FastAPI backend and Prometheus monitoring."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
     "colorlog",
     "python-dotenv",
@@ -23,6 +23,7 @@ dependencies = [
     "psutil",
     "pydantic",
     "python-multipart",
+    "pyyaml",
     "scikit-learn",
     "seaborn",
     "sentence-transformers",
@@ -30,8 +31,11 @@ dependencies = [
     "jsonpatch>=1.33",
 ]
 
+[project.scripts]
+vigilis = "vigilis.classifier:main"
+
 [tool.hatch.build.targets.wheel]
-packages = ["app", "models", "processors", "utils"]
+packages = ["src/vigilis"]
 
 [build-system]
 requires = ["hatchling"]
@@ -44,5 +48,14 @@ dev = [
     "mypy",
 ]
 
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.mypy]
+mypy_path = "src"
+explicit_package_bases = true
+ignore_missing_imports = true
+
 [tool.ruff.lint]
-ignore = ["I001", "SIM117", "BLE001", "UP006", "UP035", "F401", "F841"]
+ignore = ["SIM117", "BLE001"]

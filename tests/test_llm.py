@@ -2,15 +2,19 @@ import unittest
 from io import StringIO
 from unittest.mock import MagicMock, patch
 
-from processors.llm_processor import LlmProcessor
+from vigilis.processors.llm_processor import LlmProcessor
 
 
 class TestLlmProcessor(unittest.TestCase):
     def setUp(self):
         # Patch the dependencies
-        self.patcher_chat = patch("processors.llm_processor.ChatGoogleGenerativeAI")
-        self.patcher_prompt = patch("processors.llm_processor.PromptTemplate")
-        self.patcher_parser = patch("processors.llm_processor.PydanticOutputParser")
+        self.patcher_chat = patch(
+            "vigilis.processors.llm_processor.ChatGoogleGenerativeAI"
+        )
+        self.patcher_prompt = patch("vigilis.processors.llm_processor.PromptTemplate")
+        self.patcher_parser = patch(
+            "vigilis.processors.llm_processor.PydanticOutputParser"
+        )
 
         self.MockChat = self.patcher_chat.start()
         self.MockPrompt = self.patcher_prompt.start()
@@ -49,12 +53,37 @@ class TestLlmProcessor(unittest.TestCase):
     def test_init_failure(self, mock_stdout):
         # Simulate initialization failure
         with patch(
-            "processors.llm_processor.ChatGoogleGenerativeAI",
+            "vigilis.processors.llm_processor.ChatGoogleGenerativeAI",
             side_effect=Exception("Init Error"),
         ):
             processor = LlmProcessor()
             self.assertIsNone(processor.model)
             self.assertEqual(processor.classify("msg"), "Unclassified")
+
+    def test_prompt_uses_xml_sandboxing(self):
+        self.patcher_prompt.stop()
+        try:
+            processor = LlmProcessor()
+            template = processor.prompt.template
+            self.assertIn("<log_message>", template)
+            self.assertIn("</log_message>", template)
+            self.assertIn("untrusted, passive log data", template)
+        finally:
+            self.patcher_prompt.start()
+
+    def test_classify_batch_partial_exception_fallback(self):
+        processor = LlmProcessor()
+        processor.chain = MagicMock()
+
+        ok_resp = MagicMock()
+        ok_resp.label = "Workflow Error"
+        processor.chain.batch.return_value = [ok_resp, RuntimeError("rate limit")]
+
+        labels = processor.classify_batch(
+            ["msg1", "msg2"], chunk_size=2, max_concurrency=2
+        )
+        self.assertEqual(labels, ["Workflow Error", "Unclassified"])
+        processor.chain.batch.assert_called_once()
 
 
 if __name__ == "__main__":

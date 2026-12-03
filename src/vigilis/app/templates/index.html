@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Vigilis tiered hybrid log classification console">
+    <title>Vigilis</title>
+    <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
+    <script src="/static/js/app.js?v={{ asset_version }}" nonce="{{ csp_nonce }}" defer></script>
+</head>
+
+{% macro get_tag_class(label) %}
+{% set l = label|lower %}
+{% if 'security' in l %}badge-miss
+{% elif 'critical' in l or 'error' in l or 'exhaustion' in l %}badge-o
+{% elif 'warning' in l or 'deprecation' in l or 'performance' in l %}badge-y
+{% elif 'http' in l or 'resource' in l or 'informational' in l %}badge-b
+{% elif 'user' in l or 'system' in l %}badge-g
+{% else %}badge-p
+{% endif %}
+{% endmacro %}
+
+<body>
+    <div class="canvas-halftone" aria-hidden="true">
+        <canvas id="gemini-halftone-canvas" class="gemini-halftone-canvas"></canvas>
+    </div>
+
+    <header>
+        <div class="header-blur" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="brand-section">
+            <h1 class="brand-title">
+                <span class="accent">Vigilis</span>
+            </h1>
+            <div class="system-status">LOG ENGINE OPERATIONAL</div>
+        </div>
+        <div class="meta-info" aria-label="Engine configuration summary">
+            <div>TIER 1: <span class="meta-val">Regex</span></div>
+            <div>TIER 2: <span class="meta-val">{{ tier_2_model }}</span></div>
+            <div>TIER 3: <span class="meta-val">{{ tier_3_model }}</span></div>
+        </div>
+    </header>
+
+    <main class="container">
+        <section class="panel panel--upload">
+            <div class="panel-inner">
+                <div class="panel-halftone" aria-hidden="true"></div>
+                <div class="panel-glow" aria-hidden="true"></div>
+                <div class="panel-header">
+                    <span class="panel-title">Upload Logs</span>
+                    <span class="badge badge-p">CSV · Max {{ max_csv_mb }}MB</span>
+                </div>
+
+                <form id="upload-form" action="/predict" method="POST" enctype="multipart/form-data">
+                    <label class="upload-zone has-halftone" id="drop-zone">
+                        <span class="panel-halftone" aria-hidden="true"></span>
+                        <span class="btn-halftone" aria-hidden="true"></span>
+                        <input type="file" name="file" accept=".csv" required class="visually-hidden" id="file-input">
+                        <span class="upload-content">
+                            <span class="upload-crosshair" aria-hidden="true"></span>
+                            <span class="upload-label" id="upload-text">Upload Log File</span>
+                            <span class="upload-sub" id="upload-sub">CSV (source, log_message)</span>
+                        </span>
+                    </label>
+
+                    <div class="form-actions">
+                        <button type="button" id="clear-file-btn" class="btn-small btn-danger has-halftone is-hidden">
+                            <span class="btn-halftone" aria-hidden="true"></span>
+                            <span class="btn-ripple" aria-hidden="true"></span>
+                            <span class="btn-label">&times; Clear File</span>
+                        </button>
+                        <button type="submit" class="btn-action has-halftone">
+                            <span class="btn-halftone" aria-hidden="true"></span>
+                            <span class="btn-ripple" aria-hidden="true"></span>
+                            <span class="btn-label">Start Analysis</span>
+                        </button>
+                    </div>
+                </form>
+
+                {% if error %}
+                <div class="error-msg" role="alert">
+                    <div>ERROR_CODE: INPUT_FAILURE // {{ error }}</div>
+                </div>
+                {% endif %}
+            </div>
+        </section>
+
+        <div id="status-stepper" class="stepper-bar is-hidden" role="status" aria-live="polite">
+            <span class="panel-halftone" aria-hidden="true"></span>
+            <progress class="stepper-progress" aria-label="Classification progress"></progress>
+            <div class="stepper-header">
+                <div class="stepper-active-node">
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span class="stepper-status-label">Labelling Logs…</span>
+                </div>
+                <div class="stepper-clock">
+                    <span>ELAPSED:</span>
+                    <span id="upload-status-timer">0.0s</span>
+                </div>
+            </div>
+        </div>
+
+        {% if results %}
+        <section class="panel panel--results">
+            <div class="panel-inner">
+                <div class="panel-halftone" aria-hidden="true"></div>
+                <div class="panel-glow" aria-hidden="true"></div>
+                <div class="panel-header">
+                    <div class="data-title">
+                        {{ uploaded_filename }} <span class="count-pill">[{{ results|length }}]</span>
+                    </div>
+                    <div class="panel-actions">
+                        <a href="/" class="btn-small has-halftone">
+                            <span class="btn-halftone" aria-hidden="true"></span>
+                            <span class="btn-ripple" aria-hidden="true"></span>
+                            <span class="btn-label">&#8634; Reset</span>
+                        </a>
+                        <a href="data:text/csv;base64,{{ csv_data }}" download="{{ filename }}" class="btn-small has-halftone">
+                            <span class="btn-halftone" aria-hidden="true"></span>
+                            <span class="btn-ripple" aria-hidden="true"></span>
+                            <span class="btn-label">&darr; Download CSV</span>
+                        </a>
+                    </div>
+                </div>
+
+                {% if summary %}
+                <div class="metrics-grid">
+                    <article class="metric-card metric-total">
+                        <span class="panel-halftone" aria-hidden="true"></span>
+                        <span class="metric-label">Total Logs</span>
+                        <strong class="metric-value">{{ summary.total }}</strong>
+                    </article>
+                    <article class="metric-card metric-miss">
+                        <span class="panel-halftone" aria-hidden="true"></span>
+                        <span class="metric-label">Security</span>
+                        <strong class="metric-value">{{ summary.security }}</strong>
+                    </article>
+                    <article class="metric-card metric-o">
+                        <span class="panel-halftone" aria-hidden="true"></span>
+                        <span class="metric-label">Errors</span>
+                        <strong class="metric-value">{{ summary.errors }}</strong>
+                    </article>
+                    <article class="metric-card metric-g">
+                        <span class="panel-halftone" aria-hidden="true"></span>
+                        <span class="metric-label">Routine</span>
+                        <strong class="metric-value">{{ summary.routine }}</strong>
+                    </article>
+                </div>
+                {% endif %}
+
+                <div class="table-scroller">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Source_Origin</th>
+                                <th>Message_Content</th>
+                                <th>Label</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in results %}
+                            <tr>
+                                <td class="col-id">{{ loop.index }}</td>
+                                <td class="col-source">{{ row.source }}</td>
+                                <td class="col-message">{{ row.log_message }}</td>
+                                <td>
+                                    <span class="badge {{ get_tag_class(row.label) }}">{{ row.label }}</span>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+        {% endif %}
+    </main>
+</body>
+
+</html>

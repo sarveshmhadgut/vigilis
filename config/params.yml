@@ -1,0 +1,15 @@
+bert:
+  model_name: "all-MiniLM-L6-v2"
+  model_path: "files/models/model.pkl"
+  confidence_threshold: 0.5
+
+llm:
+  model: "gemini-4-hydrogen"
+  temperature: 0
+  thinking_level: "medium"
+  batch:
+    chunk_size: 20
+    max_concurrency: 5
+
+app:
+  max_csv_bytes: 10485760
