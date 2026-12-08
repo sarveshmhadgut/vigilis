@@ -57,6 +57,8 @@ coverage.xml
 
 # Notebooks, logs & project data
 .ipynb_checkpoints/
+notebooks/*
+!notebooks/.gitkeep
 logs/
 *.log
 files/dataset/
