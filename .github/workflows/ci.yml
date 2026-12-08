@@ -10,6 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Lint, Type Check & Test
@@ -31,7 +34,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --all-extras --dev
+        run: uv sync --frozen --all-extras --dev
 
       - name: Check code formatting (ruff)
         run: uv run ruff format --check .
@@ -47,6 +50,6 @@ jobs:
 
       - name: Run tests (pytest)
         env:
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || 'goofy-ahh-google-key' }}
-          LANGCHAIN_API_KEY: ${{ secrets.LANGCHAIN_API_KEY || 'goofy-ahh-langchain-key' }}
+          GOOGLE_API_KEY: goofy-ahh-google-key
+          LANGCHAIN_API_KEY: goofy-ahh-langchain-key
         run: uv run pytest tests

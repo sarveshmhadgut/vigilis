@@ -20,11 +20,13 @@
         };
 
         const resetSelectedFile = () => {
+            const wasClearFocused = document.activeElement === clearFileBtn;
             fileInput.value = '';
             uploadText.textContent = defaultUploadText;
             uploadSub.textContent = defaultUploadSub;
             dropZone.classList.remove('is-ready');
             if (clearFileBtn) clearFileBtn.classList.add('is-hidden');
+            if (wasClearFocused) fileInput.focus();
         };
 
         if (clearFileBtn) {
@@ -34,6 +36,8 @@
         fileInput.addEventListener('change', function () {
             if (this.files && this.files[0]) {
                 applySelectedFile(this.files[0]);
+            } else {
+                resetSelectedFile();
             }
         });
 
@@ -62,7 +66,11 @@
                 } catch (_) {
                     // Fallback if DataTransfer assignment is unsupported
                 }
-                applySelectedFile(files[0]);
+                if (fileInput.files && fileInput.files.length > 0) {
+                    applySelectedFile(fileInput.files[0]);
+                } else {
+                    resetSelectedFile();
+                }
             }
         });
     }
@@ -345,11 +353,35 @@
         };
     })();
 
+    const siteHeader = document.querySelector('header');
+    if (siteHeader && typeof ResizeObserver !== 'undefined') {
+        const updateHeaderClearance = () => {
+            const h = Math.ceil(siteHeader.getBoundingClientRect().height);
+            if (h > 0) {
+                document.documentElement.style.setProperty('--header-clearance', `${h + 16}px`);
+            }
+        };
+        const headerObserver = new ResizeObserver(updateHeaderClearance);
+        headerObserver.observe(siteHeader);
+        updateHeaderClearance();
+    }
+
     if (uploadForm && statusStepper) {
         const statusTimer = document.getElementById('upload-status-timer');
+        const submitBtn = uploadForm.querySelector('button[type="submit"]');
         let timerId = null;
+        let submitting = false;
 
-        uploadForm.addEventListener('submit', () => {
+        uploadForm.addEventListener('submit', (e) => {
+            if (submitting) {
+                e.preventDefault();
+                return;
+            }
+            submitting = true;
+            uploadForm.setAttribute('aria-busy', 'true');
+            if (submitBtn) submitBtn.disabled = true;
+            if (clearFileBtn) clearFileBtn.disabled = true;
+
             statusStepper.classList.remove('is-hidden');
             geminiHalftoneController.setActive(true);
             if (statusTimer) {
@@ -363,6 +395,11 @@
         });
 
         window.addEventListener('pageshow', () => {
+            submitting = false;
+            uploadForm.removeAttribute('aria-busy');
+            if (submitBtn) submitBtn.disabled = false;
+            if (clearFileBtn) clearFileBtn.disabled = false;
+
             if (timerId) {
                 clearInterval(timerId);
                 timerId = null;

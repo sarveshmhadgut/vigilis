@@ -9,15 +9,12 @@ dependencies = [
     "python-dotenv",
     "fastapi",
     "from-root",
-    "ipykernel",
-    "ipywidgets",
     "jinja2",
     "google-generativeai",
     "langchain",
     "langchain-community",
     "langchain-core",
     "langchain-google-genai",
-    "matplotlib",
     "pandas",
     "prometheus-client",
     "psutil",
@@ -25,7 +22,6 @@ dependencies = [
     "python-multipart",
     "pyyaml",
     "scikit-learn",
-    "seaborn",
     "sentence-transformers",
     "uvicorn",
     "jsonpatch>=1.33",
@@ -46,11 +42,19 @@ dev = [
     "pytest>=9.1.1",
     "ruff",
     "mypy",
+    "httpx2>=2.18.1",
+    "ipykernel",
+    "ipywidgets",
+    "matplotlib",
+    "seaborn",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:'_UnionGenericAlias' is deprecated:DeprecationWarning:google\\.genai\\.types",
+]
 
 [tool.mypy]
 mypy_path = "src"

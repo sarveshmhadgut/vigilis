@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 
 from vigilis.processors.bert_processor import BertProcessor
@@ -115,10 +117,11 @@ class LogClassifier:
         """
         df: pd.DataFrame = pd.read_csv(logs_dirpath, dtype=str, keep_default_na=False)
 
-        logs: list[dict[str, str]] = df[["source", "log_message"]].to_dict("records")
+        logs: list[dict[str, str]] = [
+            {str(k): str(v) for k, v in row.items()}
+            for row in df[["source", "log_message"]].to_dict("records")
+        ]
         df["label"] = self.batch_classify(logs)
-
-        from pathlib import Path
 
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(output_path, index=False)
@@ -137,3 +140,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+__all__ = ["LogClassifier", "main"]

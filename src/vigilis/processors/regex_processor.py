@@ -110,8 +110,10 @@ def main() -> None:
     y_hat = regex_df["log_message"].apply(processor.classify).fillna("Unclassified")
     y_test = regex_df["target_label"]
 
-    print(f"Regex Accuracy: {accuracy_score(y_test, y_hat) * 100:.2f}%")
+    logging.info(f"Regex Accuracy: {accuracy_score(y_test, y_hat) * 100:.2f}%")
 
 
 if __name__ == "__main__":
     main()
+
+__all__ = ["RegexProcessor", "main"]

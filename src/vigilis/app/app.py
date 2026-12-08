@@ -1,21 +1,23 @@
 import asyncio
 import base64
+import hmac
 import io
 import os
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import pandas as pd
 import psutil
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from prometheus_client import (
@@ -29,8 +31,9 @@ from prometheus_client import (
 from pydantic import BaseModel, Field
 
 from vigilis.classifier import LogClassifier
+from vigilis.processors.llm_processor import LogCategory
 from vigilis.utils.config import load_yaml_config
-from vigilis.utils.logger import logging
+from vigilis.utils.logger import logging, request_id_var, sanitize_for_log
 
 _APP_DIR: Path = Path(__file__).resolve().parent
 _PARAMS: dict[str, Any] = load_yaml_config("params.yml")
@@ -38,6 +41,7 @@ _APP_CFG: dict[str, Any] = _PARAMS.get("app", {})
 _BERT_CFG: dict[str, Any] = _PARAMS.get("bert", {})
 _LLM_CFG: dict[str, Any] = _PARAMS.get("llm", {})
 MAX_CSV_BYTES: int = int(_APP_CFG.get("max_csv_bytes", 10 * 1024 * 1024))  # 10 MB
+MAX_CSV_ROWS: int = int(_APP_CFG.get("max_csv_rows", 1000))
 _MAX_CSV_MB: str = f"{MAX_CSV_BYTES / (1024 * 1024):g}"
 _TIER_2_MODEL: str = str(_BERT_CFG.get("model_name", "all-MiniLM-L6-v2"))
 _TIER_3_MODEL: str = str(_LLM_CFG.get("model", "gemini-4-hydrogen"))
@@ -91,8 +95,13 @@ classifier: _LazyClassifier = _LazyClassifier()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    logging.info("Warming Vigilis classifier...")
     await asyncio.to_thread(classifier.load)
-    yield
+    logging.info("Vigilis classifier ready.")
+    try:
+        yield
+    finally:
+        logging.info("Shutting down Vigilis application.")
 
 
 # Initialize the FastAPI app with metadata
@@ -102,6 +111,122 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+_RATE_LIMIT_LOCK = threading.Lock()
+_MAX_RATE_LIMIT_BUCKETS: int = 10_000
+_RATE_LIMIT_BUCKETS: OrderedDict[str, list[float]] = OrderedDict()
+
+
+def _check_rate_limit(client_ip: str, limit_rpm: int) -> bool:
+    """Return True if request is within the per-minute sliding window."""
+    if limit_rpm <= 0:
+        return True
+    now = time.monotonic()
+    cutoff = now - 60.0
+    with _RATE_LIMIT_LOCK:
+        existing = _RATE_LIMIT_BUCKETS.get(client_ip, [])
+        timestamps = [t for t in existing if t > cutoff]
+        if len(timestamps) >= limit_rpm:
+            _RATE_LIMIT_BUCKETS[client_ip] = timestamps
+            _RATE_LIMIT_BUCKETS.move_to_end(client_ip)
+            return False
+        if (
+            client_ip not in _RATE_LIMIT_BUCKETS
+            and len(_RATE_LIMIT_BUCKETS) >= _MAX_RATE_LIMIT_BUCKETS
+        ):
+            # Prune stale keys first; evict oldest if still at capacity
+            stale = [
+                k
+                for k, v in _RATE_LIMIT_BUCKETS.items()
+                if not any(t > cutoff for t in v)
+            ]
+            for k in stale:
+                del _RATE_LIMIT_BUCKETS[k]
+            while len(_RATE_LIMIT_BUCKETS) >= _MAX_RATE_LIMIT_BUCKETS:
+                _RATE_LIMIT_BUCKETS.popitem(last=False)
+        timestamps.append(now)
+        _RATE_LIMIT_BUCKETS[client_ip] = timestamps
+        _RATE_LIMIT_BUCKETS.move_to_end(client_ip)
+        return True
+
+
+def _is_protected_api_path(path: str) -> bool:
+    return (
+        path == "/predict"
+        or path == "/metrics"
+        or path.startswith("/classify")
+        or path.startswith("/api/v1/classify")
+    )
+
+
+def _is_rate_limited_path(path: str) -> bool:
+    return (
+        path == "/predict"
+        or path.startswith("/classify")
+        or path.startswith("/api/v1/classify")
+    )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next: Any) -> Response:
+    """Enforce optional/fail-closed API-key auth, rate limiting, request IDs, and security headers."""
+    req_id = request.headers.get("X-Request-ID", "").strip() or secrets.token_hex(8)
+    token = request_id_var.set(req_id)
+    try:
+        path = request.url.path
+        api_key = os.getenv("VIGILIS_API_KEY", "").strip()
+        require_auth = os.getenv("VIGILIS_REQUIRE_AUTH", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        if (api_key or require_auth) and _is_protected_api_path(path):
+            auth_header = request.headers.get("Authorization", "")
+            bearer = (
+                auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+            )
+            header_key = request.headers.get("X-API-Key", "").strip()
+            provided = bearer or header_key
+            if (
+                not api_key
+                or not provided
+                or not hmac.compare_digest(provided, api_key)
+            ):
+                REQUEST_COUNT.labels(method=request.method, endpoint=path).inc()
+                ERROR_COUNT.labels(type="Unauthorized").inc()
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Unauthorized"},
+                    headers={
+                        "WWW-Authenticate": "Bearer",
+                        "X-Request-ID": req_id,
+                    },
+                )
+
+        if _is_rate_limited_path(path):
+            limit_rpm = int(os.getenv("VIGILIS_RATE_LIMIT_RPM", "120"))
+            client_ip = request.client.host if request.client else "unknown"
+            if not _check_rate_limit(client_ip, limit_rpm):
+                REQUEST_COUNT.labels(method=request.method, endpoint=path).inc()
+                ERROR_COUNT.labels(type="RateLimitExceeded").inc()
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded. Try again later."},
+                    headers={"X-Request-ID": req_id},
+                )
+
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Request-ID", req_id)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if _is_rate_limited_path(path):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+    finally:
+        request_id_var.reset(token)
+
 
 # Mount static files directory to serve CSS and other static assets
 app.mount("/static", StaticFiles(directory=str(_APP_DIR / "static")), name="static")
@@ -123,6 +248,7 @@ REQUEST_LATENCY: Histogram = Histogram(
     "app_request_latency_seconds",
     "Latency of requests in seconds",
     ["endpoint"],
+    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, float("inf")],
     registry=registry,
 )
 
@@ -166,6 +292,12 @@ def update_system_metrics() -> None:
 # --- Pydantic Models ---
 
 
+class ErrorResponse(BaseModel):
+    """Uniform error response schema."""
+
+    detail: str
+
+
 class LogRequest(BaseModel):
     """
     Request schema for classifying a single log message.
@@ -182,7 +314,7 @@ class LogResponse(BaseModel):
 
     source: str
     log_message: str
-    label: str
+    label: LogCategory | Literal["Unclassified"]
 
 
 class BatchLogRequest(BaseModel):
@@ -190,7 +322,7 @@ class BatchLogRequest(BaseModel):
     Request schema for classifying multiple log messages in a batch.
     """
 
-    logs: list[LogRequest] = Field(..., max_length=1000)
+    logs: list[LogRequest] = Field(..., min_length=1, max_length=1000)
 
 
 class BatchLogResponse(BaseModel):
@@ -269,13 +401,15 @@ def home(request: Request) -> Response:
 
     try:
         update_system_metrics()
-        response = _render_ui(request, {})
-        REQUEST_LATENCY.labels(endpoint="/").observe(time.time() - start_time)
-        return response
+        return _render_ui(request, {})
     except Exception as e:
         ERROR_COUNT.labels(type=type(e).__name__).inc()
-        logging.error(f"Error rendering home page: {e}", exc_info=True)
+        logging.error(
+            f"Error rendering home page: {sanitize_for_log(e)}", exc_info=True
+        )
         raise
+    finally:
+        REQUEST_LATENCY.labels(endpoint="/").observe(time.time() - start_time)
 
 
 async def _read_upload_limited(file: UploadFile, max_bytes: int) -> bytes | None:
@@ -304,14 +438,22 @@ def _process_csv_bytes(
     if "source" not in df.columns or "log_message" not in df.columns:
         return "CSV must contain 'source' and 'log_message' columns."
 
+    if len(df) > MAX_CSV_ROWS:
+        return f"CSV exceeds maximum allowed {MAX_CSV_ROWS} rows."
+
     for msg in df["log_message"]:
         INPUT_LENGTH.observe(len(str(msg)))
 
-    logs_data = df[["source", "log_message"]].to_dict("records")
+    logs_data: list[dict[str, str]] = [
+        {str(k): str(v) for k, v in row.items()}
+        for row in df[["source", "log_message"]].to_dict("records")
+    ]
     labels = classifier.batch_classify(logs_data)
 
     df["label"] = labels
-    results = df.to_dict(orient="records")
+    results: list[dict[str, Any]] = [
+        {str(k): v for k, v in row.items()} for row in df.to_dict(orient="records")
+    ]
 
     csv_df = df.copy()
     for col in csv_df.columns:
@@ -352,12 +494,9 @@ async def predict(request: Request, file: Annotated[UploadFile, File()]) -> Resp
 
         results, labels, csv_data = processed
 
-        t1: float = time.time()
-
         # Update metrics
         for label in labels:
             PREDICTION_COUNT.labels(prediction=str(label)).inc()
-        REQUEST_LATENCY.labels(endpoint="/predict").observe(t1 - t0)
         update_system_metrics()
 
         timestamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
@@ -375,17 +514,33 @@ async def predict(request: Request, file: Annotated[UploadFile, File()]) -> Resp
 
     except Exception as e:
         ERROR_COUNT.labels(type=type(e).__name__).inc()
-        logging.error(f"Error processing uploaded CSV file: {e}", exc_info=True)
+        logging.error(
+            f"Error processing uploaded CSV file: {sanitize_for_log(e)}", exc_info=True
+        )
         return _render_ui(
             request,
             {"error": "Failed to process uploaded CSV file."},
         )
+    finally:
+        REQUEST_LATENCY.labels(endpoint="/predict").observe(time.time() - t0)
 
 
-@app.get("/healthz")
+@app.get("/healthz", tags=["Health"])
 def healthz() -> dict[str, str]:
     """Lightweight liveness probe endpoint for container orchestrators."""
     return {"status": "ok"}
+
+
+@app.get(
+    "/readyz",
+    tags=["Health"],
+    responses={503: {"model": ErrorResponse, "description": "Classifier not ready"}},
+)
+def readyz() -> Response:
+    """Readiness probe returning 200 once the classifier is loaded without triggering load."""
+    if classifier._instance is None:
+        return JSONResponse(status_code=503, content={"detail": "Classifier not ready"})
+    return JSONResponse(status_code=200, content={"status": "ready"})
 
 
 @app.get("/metrics")
@@ -403,7 +558,28 @@ def metrics() -> Response:
 # --- API Endpoints ---
 
 
-@app.post("/classify", response_model=LogResponse)
+_API_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    401: {"model": ErrorResponse, "description": "Unauthorized"},
+    422: {"model": ErrorResponse, "description": "Validation Error"},
+    429: {"model": ErrorResponse, "description": "Rate Limit Exceeded"},
+    500: {"model": ErrorResponse, "description": "Internal Classification Error"},
+}
+
+
+@app.post(
+    "/classify",
+    response_model=LogResponse,
+    tags=["Classification"],
+    summary="Classify a single log message",
+    responses=_API_ERROR_RESPONSES,
+)
+@app.post(
+    "/api/v1/classify",
+    response_model=LogResponse,
+    tags=["Classification"],
+    summary="Classify a single log message (v1)",
+    responses=_API_ERROR_RESPONSES,
+)
 def classify_log_api(request: LogRequest) -> LogResponse:
     """
     API endpoint to classify a single log message.
@@ -424,18 +600,36 @@ def classify_log_api(request: LogRequest) -> LogResponse:
         label: str = classifier.classify_message(request.source, request.log_message)
 
         PREDICTION_COUNT.labels(prediction=str(label)).inc()
-        REQUEST_LATENCY.labels(endpoint="/classify").observe(time.time() - t0)
 
         return LogResponse(
-            source=request.source, log_message=request.log_message, label=label
+            source=request.source,
+            log_message=request.log_message,
+            label=label,  # type: ignore[arg-type]
         )
     except Exception as e:
         ERROR_COUNT.labels(type=type(e).__name__).inc()
-        logging.error(f"Error classifying log message: {e}", exc_info=True)
+        logging.error(
+            f"Error classifying log message: {sanitize_for_log(e)}", exc_info=True
+        )
         raise HTTPException(status_code=500, detail="Internal classification error.")
+    finally:
+        REQUEST_LATENCY.labels(endpoint="/classify").observe(time.time() - t0)
 
 
-@app.post("/classify/batch", response_model=BatchLogResponse)
+@app.post(
+    "/classify/batch",
+    response_model=BatchLogResponse,
+    tags=["Classification"],
+    summary="Classify a batch of log messages",
+    responses=_API_ERROR_RESPONSES,
+)
+@app.post(
+    "/api/v1/classify/batch",
+    response_model=BatchLogResponse,
+    tags=["Classification"],
+    summary="Classify a batch of log messages (v1)",
+    responses=_API_ERROR_RESPONSES,
+)
 def classify_batch_logs_api(request: BatchLogRequest) -> BatchLogResponse:
     """
     API endpoint to classify a batch of log messages.
@@ -462,18 +656,45 @@ def classify_batch_logs_api(request: BatchLogRequest) -> BatchLogResponse:
         for log, label in zip(request.logs, labels):
             PREDICTION_COUNT.labels(prediction=str(label)).inc()
             results.append(
-                LogResponse(source=log.source, log_message=log.log_message, label=label)
+                LogResponse(
+                    source=log.source,
+                    log_message=log.log_message,
+                    label=label,  # type: ignore[arg-type]
+                )
             )
 
-        REQUEST_LATENCY.labels(endpoint="/classify/batch").observe(time.time() - t0)
         return BatchLogResponse(results=results)
 
     except Exception as e:
         ERROR_COUNT.labels(type=type(e).__name__).inc()
-        logging.error(f"Error classifying batch log messages: {e}", exc_info=True)
+        logging.error(
+            f"Error classifying batch log messages: {sanitize_for_log(e)}",
+            exc_info=True,
+        )
         raise HTTPException(status_code=500, detail="Internal classification error.")
+    finally:
+        REQUEST_LATENCY.labels(endpoint="/classify/batch").observe(time.time() - t0)
 
 
 if __name__ == "__main__":
     logging.info("Starting FastAPI app...")
-    uvicorn.run("vigilis.app.app:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("vigilis.app.app:app", host="127.0.0.1", port=8000, reload=True)
+
+__all__ = [
+    "BatchLogRequest",
+    "BatchLogResponse",
+    "ErrorResponse",
+    "LogRequest",
+    "LogResponse",
+    "app",
+    "classify_batch_logs_api",
+    "classify_log_api",
+    "healthz",
+    "home",
+    "lifespan",
+    "metrics",
+    "predict",
+    "readyz",
+    "templates",
+    "update_system_metrics",
+]

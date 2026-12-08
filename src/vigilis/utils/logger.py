@@ -1,11 +1,28 @@
 import logging
 import os
+from contextvars import ContextVar
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import colorlog
 from from_root import from_root
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+class _RequestIdFilter(logging.Filter):
+    """Injects the current request_id from contextvars into every log record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_var.get()
+        return True
+
+
+def sanitize_for_log(value: object, max_len: int = 500) -> str:
+    """Strip CR/LF/control characters and truncate to prevent log injection."""
+    cleaned = str(value).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    return cleaned[:max_len]
 
 
 def _get_project_root() -> str:
@@ -20,7 +37,7 @@ def get_current_timestamp() -> str:
 
 
 LOGS_DIR: str = "logs"
-LOG_FILE_FORMAT: str = f"{get_current_timestamp()}.log"
+LOG_FILE_FORMAT: str = "vigilis.log"
 
 maxBytes: int = 5 * 1024 * 1024  # 5 MB
 backupCount: int = 4
@@ -52,10 +69,10 @@ def config_logger() -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     file_format: logging.Formatter = logging.Formatter(
-        "[ %(asctime)s ] %(name)s - %(levelname)s - %(message)s"
+        "[ %(asctime)s ] %(name)s - %(levelname)s - [req=%(request_id)s] %(message)s"
     )
     console_format: colorlog.ColoredFormatter = colorlog.ColoredFormatter(
-        "[ %(asctime)s ] %(name)s - %(log_color)s%(levelname)s%(reset)s - %(message)s",
+        "[ %(asctime)s ] %(name)s - %(log_color)s%(levelname)s%(reset)s - [req=%(request_id)s] %(message)s",
         datefmt=None,
         reset=True,
         log_colors={
@@ -68,9 +85,11 @@ def config_logger() -> None:
     )
 
     if not logger.handlers:
+        req_filter = _RequestIdFilter()
         console_handler: logging.StreamHandler = logging.StreamHandler()
         console_handler.setLevel(logging.INFO)
         console_handler.setFormatter(console_format)
+        console_handler.addFilter(req_filter)
         logger.addHandler(console_handler)
 
         try:
@@ -83,9 +102,17 @@ def config_logger() -> None:
             )
             file_handler.setLevel(logging.INFO)
             file_handler.setFormatter(file_format)
+            file_handler.addFilter(req_filter)
             logger.addHandler(file_handler)
         except OSError as e:
             logger.warning(f"File logging disabled ({logs_dirpath}): {e}")
 
 
 config_logger()
+
+__all__ = [
+    "config_logger",
+    "get_current_timestamp",
+    "request_id_var",
+    "sanitize_for_log",
+]

@@ -208,10 +208,10 @@
       ]
     },
     {
-      "title": "Average Latency (ms)",
+      "title": "Request Latency p95 / p99 (ms)",
       "type": "timeseries",
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 16 },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 16 },
       "id": 7,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
@@ -244,8 +244,56 @@
       },
       "targets": [
         {
-          "expr": "(rate(app_request_latency_seconds_sum[1m]) / rate(app_request_latency_seconds_count[1m])) * 1000",
-          "legendFormat": "{{endpoint}}",
+          "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(app_request_latency_seconds_bucket[5m]))) * 1000",
+          "legendFormat": "p95 {{endpoint}}",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, endpoint) (rate(app_request_latency_seconds_bucket[5m]))) * 1000",
+          "legendFormat": "p99 {{endpoint}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Input Length p95 (chars)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 16 },
+      "id": 8,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "unit": "short",
+          "custom": {
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "fillOpacity": 15,
+            "gradientMode": "opacity",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": { "group": "A", "mode": "none" }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(app_input_length_chars_bucket[5m])))",
+          "legendFormat": "p95 input chars",
           "refId": "A"
         }
       ]

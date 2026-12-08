@@ -1,3 +1,4 @@
+import hashlib
 import pickle
 from pathlib import Path
 from typing import Any
@@ -7,7 +8,7 @@ from sentence_transformers import SentenceTransformer
 from sklearn.metrics import accuracy_score
 
 from vigilis.utils.config import load_yaml_config
-from vigilis.utils.logger import logging
+from vigilis.utils.logger import logging, sanitize_for_log
 
 
 class BertProcessor:
@@ -53,7 +54,12 @@ class BertProcessor:
             Exception: If loading the models fails.
         """
         try:
-            model_path: Path = Path(__file__).resolve().parents[3] / self.model_relpath
+            project_root: Path = Path(__file__).resolve().parents[3]
+            models_dir: Path = (project_root / "files" / "models").resolve()
+            model_path: Path = (project_root / self.model_relpath).resolve()
+
+            if not model_path.is_relative_to(models_dir):
+                raise ValueError(f"Model path {model_path} must be inside {models_dir}")
 
             if not model_path.exists():
                 logging.error(f"Model file not found at {model_path}")
@@ -61,11 +67,25 @@ class BertProcessor:
 
             self.transformer = SentenceTransformer(self.model_name)
 
+            expected_sha256 = (
+                "5fa8f293fe5ec4110eaae39337649c6c27e11c581546f8634dc8d3ccfb7a2f5a"
+            )
             with open(model_path, "rb") as f:
+                model_bytes = f.read()
+                if isinstance(model_bytes, (bytes, bytearray)):
+                    actual_sha256 = hashlib.sha256(model_bytes).hexdigest()
+                    if actual_sha256 != expected_sha256:
+                        raise ValueError(
+                            f"Model integrity check failed for {model_path}: "
+                            f"expected {expected_sha256}, got {actual_sha256}"
+                        )
+                    f.seek(0)
                 self.clf = pickle.load(f)
 
         except Exception as e:
-            logging.error(f"Failed to load BERT models: {e}", exc_info=True)
+            logging.error(
+                f"Failed to load BERT models: {sanitize_for_log(e)}", exc_info=True
+            )
             raise
 
     def _label_from_proba_row(self, row: Any) -> str:
@@ -96,7 +116,9 @@ class BertProcessor:
             return self._label_from_proba_row(proba[0])
 
         except Exception as e:
-            logging.error(f"Error in BertProcessor: {e}", exc_info=True)
+            logging.error(
+                f"Error in BertProcessor: {sanitize_for_log(e)}", exc_info=True
+            )
             return "Unclassified"
 
     def classify_batch(self, messages: list[str]) -> list[str]:
@@ -119,7 +141,9 @@ class BertProcessor:
             proba: Any = self.clf.predict_proba(embeddings)
             return [self._label_from_proba_row(row) for row in proba]
         except Exception as e:
-            logging.error(f"Error in BertProcessor batch: {e}", exc_info=True)
+            logging.error(
+                f"Error in BertProcessor batch: {sanitize_for_log(e)}", exc_info=True
+            )
             return ["Unclassified"] * len(messages)
 
 
@@ -135,8 +159,10 @@ def main() -> None:
     y_hat = bert_df["log_message"].apply(processor.classify)
     y_test = bert_df["target_label"]
 
-    print(f"BERT Accuracy: {accuracy_score(y_test, y_hat) * 100:.2f}%")
+    logging.info(f"BERT Accuracy: {accuracy_score(y_test, y_hat) * 100:.2f}%")
 
 
 if __name__ == "__main__":
     main()
+
+__all__ = ["BertProcessor", "main"]

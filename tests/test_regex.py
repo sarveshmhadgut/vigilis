@@ -37,6 +37,25 @@ class TestRegexProcessor(unittest.TestCase):
             self.processor.classify("Completely unknown unstructured error")
         )
 
+    def test_remaining_regex_rules(self) -> None:
+        cases = [
+            ("User User42 logged out.", "User Action"),
+            ("User login successful.", "User Action"),
+            ("Backup started at 2026-01-01 01:00:00.", "System Notification"),
+            ("Backup ended at 2026-01-01 02:00:00.", "System Notification"),
+            (
+                "File report.csv uploaded successfully by user User1.",
+                "System Notification",
+            ),
+            ("Disk cleanup completed successfully.", "System Notification"),
+            ("System reboot initiated by user User1.", "System Notification"),
+            ("Failed login from 10.0.0.1", "Security Alert"),
+            ("IP address blocked due to abuse", "Security Alert"),
+            ("Suspicious activity detected", "Security Alert"),
+        ]
+        for msg, expected in cases:
+            self.assertEqual(self.processor.classify(msg), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

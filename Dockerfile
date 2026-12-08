@@ -5,7 +5,7 @@
 # ------------------------------------------------------------------------------
 FROM python:3.14-slim-bookworm AS builder
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -50,7 +50,7 @@ COPY --from=builder --chown=appuser:appgroup /app/config /app/config
 COPY --from=builder --chown=appuser:appgroup /app/src /app/src
 COPY --from=builder --chown=appuser:appgroup /app/files/models /app/files/models
 
-RUN mkdir -p /app/logs && chown -R appuser:appgroup /app
+RUN install -d -o appuser -g appgroup /app/logs
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
@@ -61,7 +61,7 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')" || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3)" || exit 1
 
 ENTRYPOINT ["dumb-init", "--"]
 CMD ["uvicorn", "vigilis.app.app:app", "--host", "0.0.0.0", "--port", "8000"]

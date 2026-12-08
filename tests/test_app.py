@@ -1,24 +1,30 @@
 import io
+import os
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-from vigilis.app.app import app, classifier
+from vigilis.app.app import _RATE_LIMIT_BUCKETS, app, classifier
 
 
 class TestApp(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
-        self.original_classify_message = classifier.classify_message
-        self.original_batch_classify = classifier.batch_classify
-
-        classifier.classify_message = MagicMock(return_value="Mocked_Label")
-        classifier.batch_classify = MagicMock(return_value=["Mocked_Label"])
+        _RATE_LIMIT_BUCKETS.clear()
+        self._patch_single = patch.object(
+            classifier, "classify_message", return_value="User Action"
+        )
+        self._patch_batch = patch.object(
+            classifier, "batch_classify", return_value=["User Action"]
+        )
+        self.mock_classify = self._patch_single.start()
+        self.mock_batch = self._patch_batch.start()
 
     def tearDown(self):
-        classifier.classify_message = self.original_classify_message
-        classifier.batch_classify = self.original_batch_classify
+        self._patch_single.stop()
+        self._patch_batch.stop()
+        _RATE_LIMIT_BUCKETS.clear()
 
     def test_home_page(self):
         response = self.client.get("/")
@@ -39,8 +45,12 @@ class TestApp(unittest.TestCase):
         response = self.client.post("/classify", json=payload)
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data["label"], "Mocked_Label")
+        self.assertEqual(data["label"], "User Action")
         self.assertEqual(data["source"], "TestSrc")
+
+        v1_response = self.client.post("/api/v1/classify", json=payload)
+        self.assertEqual(v1_response.status_code, 200)
+        self.assertEqual(v1_response.json()["label"], "User Action")
 
     def test_classify_batch_api(self):
         payload = {
@@ -49,13 +59,13 @@ class TestApp(unittest.TestCase):
                 {"source": "S2", "log_message": "M2"},
             ]
         }
-        classifier.batch_classify.return_value = ["L1", "L2"]
+        classifier.batch_classify.return_value = ["User Action", "System Notification"]
 
         response = self.client.post("/classify/batch", json=payload)
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(len(data["results"]), 2)
-        self.assertEqual(data["results"][0]["label"], "L1")
+        self.assertEqual(data["results"][0]["label"], "User Action")
 
     def test_predict_upload_success(self):
         # Create a dummy CSV file in memory
@@ -86,12 +96,16 @@ class TestApp(unittest.TestCase):
         )
 
     def test_predict_upload_exceeds_size_limit(self):
-        oversized = b"source,log_message\n" + (b"a,b\n" * (3 * 1024 * 1024))
-        files = {"file": ("large.csv", io.BytesIO(oversized), "text/csv")}
+        with (
+            patch("vigilis.app.app.MAX_CSV_BYTES", 32),
+            patch("vigilis.app.app._MAX_CSV_MB", "0.00003"),
+        ):
+            oversized = b"source,log_message\n" + (b"a,b\n" * 20)
+            files = {"file": ("large.csv", io.BytesIO(oversized), "text/csv")}
 
-        response = self.client.post("/predict", files=files)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("exceeds the 10MB size limit", response.text)
+            response = self.client.post("/predict", files=files)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("exceeds the", response.text)
 
     def test_metrics_endpoint(self):
         response = self.client.get("/metrics")
@@ -215,6 +229,110 @@ class TestApp(unittest.TestCase):
         )
         self.assertEqual(err_resp.status_code, 500)
         self.assertEqual(err_resp.json()["detail"], "Internal classification error.")
+
+    def test_security_headers_and_cache_control(self):
+        resp = self.client.get("/healthz")
+        self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(resp.headers.get("Referrer-Policy"), "no-referrer")
+
+        classifier.classify_message.return_value = "User Action"
+        api_resp = self.client.post(
+            "/classify", json={"source": "S1", "log_message": "User U1 logged in."}
+        )
+        self.assertEqual(api_resp.headers.get("Cache-Control"), "no-store")
+
+    def test_predict_upload_exceeds_max_rows(self):
+        with unittest.mock.patch("vigilis.app.app.MAX_CSV_ROWS", 2):
+            csv_bytes = b"source,log_message\nS1,M1\nS2,M2\nS3,M3\n"
+            resp = self.client.post(
+                "/predict",
+                files={"file": ("many.csv", csv_bytes, "text/csv")},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertIn("CSV exceeds maximum allowed 2 rows.", resp.text)
+
+    def test_classify_schema_422_bounds(self):
+        resp_empty = self.client.post("/classify/batch", json={"logs": []})
+        self.assertEqual(resp_empty.status_code, 422)
+
+        resp_too_many = self.client.post(
+            "/classify/batch",
+            json={"logs": [{"source": "S1", "log_message": "M1"}] * 1001},
+        )
+        self.assertEqual(resp_too_many.status_code, 422)
+
+        resp_long_src = self.client.post(
+            "/classify", json={"source": "S" * 257, "log_message": "M1"}
+        )
+        self.assertEqual(resp_long_src.status_code, 422)
+
+    def test_api_key_auth_and_fail_closed(self):
+        payload = {"source": "S1", "log_message": "M1"}
+        with patch.dict(os.environ, {"VIGILIS_API_KEY": "secret-key"}):
+            self.assertEqual(self.client.get("/healthz").status_code, 200)
+            self.assertEqual(
+                self.client.post("/classify", json=payload).status_code, 401
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/classify",
+                    json=payload,
+                    headers={"Authorization": "Bearer wrong"},
+                ).status_code,
+                401,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/classify",
+                    json=payload,
+                    headers={"Authorization": "Bearer secret-key"},
+                ).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/classify",
+                    json=payload,
+                    headers={"X-API-Key": "secret-key"},
+                ).status_code,
+                200,
+            )
+
+        with patch.dict(
+            os.environ, {"VIGILIS_API_KEY": "", "VIGILIS_REQUIRE_AUTH": "true"}
+        ):
+            self.assertEqual(
+                self.client.post("/classify", json=payload).status_code, 401
+            )
+
+    def test_rate_limit_429(self):
+        payload = {"source": "S1", "log_message": "M1"}
+        with patch.dict(os.environ, {"VIGILIS_RATE_LIMIT_RPM": "2"}):
+            self.assertEqual(
+                self.client.post("/classify", json=payload).status_code, 200
+            )
+            self.assertEqual(
+                self.client.post("/classify", json=payload).status_code, 200
+            )
+            resp = self.client.post("/classify", json=payload)
+            self.assertEqual(resp.status_code, 429)
+            self.assertIn("Rate limit exceeded", resp.json()["detail"])
+
+    def test_readyz_and_lifespan(self):
+        with patch.object(classifier, "_instance", None):
+            self.assertEqual(self.client.get("/readyz").status_code, 503)
+
+        mock_instance = MagicMock()
+        with patch.object(classifier, "_instance", mock_instance):
+            resp = self.client.get("/readyz")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json(), {"status": "ready"})
+
+        with patch("vigilis.app.app.classifier.load") as mock_load:
+            with TestClient(app) as lifespan_client:
+                self.assertEqual(lifespan_client.get("/healthz").status_code, 200)
+            mock_load.assert_called_once()
 
 
 if __name__ == "__main__":

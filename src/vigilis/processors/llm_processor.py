@@ -1,3 +1,4 @@
+import re
 from typing import Any, Literal
 
 import pandas as pd
@@ -10,7 +11,7 @@ from sklearn.metrics import accuracy_score
 from tqdm import tqdm
 
 from vigilis.utils.config import load_yaml_config
-from vigilis.utils.logger import logging
+from vigilis.utils.logger import logging, sanitize_for_log
 
 load_dotenv()
 
@@ -59,6 +60,8 @@ class LlmProcessor:
         self.model_name: str = str(params_cfg.get("model", "gemini-4-hydrogen"))
         self.temperature: float = float(params_cfg.get("temperature", 0))
         self.thinking_level: str = str(params_cfg.get("thinking_level", "medium"))
+        self.timeout: float = float(params_cfg.get("timeout", 30))
+        self.max_retries: int = int(params_cfg.get("max_retries", 2))
         self.default_chunk_size: int = int(batch_cfg.get("chunk_size", 20))
         self.default_max_concurrency: int = int(batch_cfg.get("max_concurrency", 5))
 
@@ -91,13 +94,48 @@ class LlmProcessor:
                 model=self.model_name,
                 temperature=self.temperature,
                 thinking_level=self.thinking_level,
+                timeout=self.timeout,
+                max_retries=self.max_retries,
             )
 
             self.chain = self.prompt | self.model | self.parser
 
         except Exception as e:
-            logging.error(f"Error initializing LlmProcessor: {e}", exc_info=True)
+            logging.error(
+                f"Error initializing LlmProcessor: {self._sanitize_for_log(e)}",
+                exc_info=True,
+            )
             self.model = None
+
+    @staticmethod
+    def _sanitize_prompt_message(message: str) -> str:
+        """Redact PII/secrets and escape closing log_message tags before LLM calls."""
+        sanitized = re.sub(
+            r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+            "[REDACTED_EMAIL]",
+            message,
+        )
+        sanitized = re.sub(
+            r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
+            "[REDACTED_IP]",
+            sanitized,
+        )
+        sanitized = re.sub(
+            r"(?i)\b(bearer\s+[a-z0-9._-]+|sk-[a-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b",
+            "[REDACTED_TOKEN]",
+            sanitized,
+        )
+        return re.sub(
+            r"</?\s*log_message\b[^>]*>",
+            lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
+            sanitized,
+            flags=re.IGNORECASE,
+        )
+
+    @staticmethod
+    def _sanitize_for_log(value: object) -> str:
+        """Strip CR/LF control characters to prevent log injection."""
+        return sanitize_for_log(value)
 
     def classify(self, message: str) -> str:
         """
@@ -116,11 +154,15 @@ class LlmProcessor:
             return "Unclassified"
 
         try:
-            response = self.chain.invoke({"message": message})
+            response = self.chain.invoke(
+                {"message": self._sanitize_prompt_message(message)}
+            )
             return response.label
 
         except Exception as e:
-            logging.error(f"Error classifying log: {e}", exc_info=True)
+            logging.error(
+                f"Error classifying log: {self._sanitize_for_log(e)}", exc_info=True
+            )
             return "Unclassified"
 
     def classify_batch(
@@ -157,7 +199,7 @@ class LlmProcessor:
         labels: list[str] = []
         for start in range(0, len(messages), effective_chunk):
             chunk = messages[start : start + effective_chunk]
-            inputs = [{"message": msg} for msg in chunk]
+            inputs = [{"message": self._sanitize_prompt_message(msg)} for msg in chunk]
             try:
                 results = self.chain.batch(
                     inputs,
@@ -166,13 +208,15 @@ class LlmProcessor:
                 )
                 for result in results:
                     if isinstance(result, BaseException):
-                        logging.error(f"Error classifying log in batch: {result}")
+                        logging.error(
+                            f"Error classifying log in batch: {self._sanitize_for_log(result)}"
+                        )
                         labels.append("Unclassified")
                     else:
                         labels.append(result.label)
             except Exception as e:
                 logging.error(
-                    f"Error classifying batch chunk at offset {start}: {e}",
+                    f"Error classifying batch chunk at offset {start}: {self._sanitize_for_log(e)}",
                     exc_info=True,
                 )
                 labels.extend(["Unclassified"] * len(chunk))
@@ -189,9 +233,11 @@ def main() -> None:
 
     processor = LlmProcessor()
 
-    df = pd.read_csv("files/dataset/syn_logs.csv", dtype=str, keep_default_na=False)
-    llm_df = df[df["complexity"] == "llm"]
-    messages = llm_df["log_message"].tolist()
+    df: pd.DataFrame = pd.read_csv(
+        "files/dataset/syn_logs.csv", dtype=str, keep_default_na=False
+    )
+    llm_df: pd.DataFrame = df.loc[df["complexity"] == "llm"]
+    messages: list[str] = llm_df["log_message"].tolist()
 
     chunk_size = processor.default_chunk_size
     labels: list[str] = []
@@ -199,16 +245,26 @@ def main() -> None:
         chunk = messages[start : start + chunk_size]
         labels.extend(processor.classify_batch(chunk))
 
-    y_hat = pd.Series(labels, index=llm_df.index)
-    y_test = llm_df["target_label"]
+    y_hat: pd.Series = pd.Series(labels, index=llm_df.index, dtype=str)
+    y_test: pd.Series = llm_df["target_label"]
 
     logging.info(f"LLM Accuracy: {accuracy_score(y_test, y_hat) * 100:.2f}%")
 
-    mismatches = llm_df[y_test != y_hat]
-    for idx, row in mismatches.iterrows():
-        logging.info(f"LOG: {row['log_message']}")
-        logging.info(f"TRUE: {row['target_label']} | PRED: {y_hat[idx]}")
+    mismatch_mask = y_test != y_hat
+    mismatches = llm_df.loc[mismatch_mask]
+    for log_message, true_label, pred_label in zip(
+        mismatches["log_message"].tolist(),
+        mismatches["target_label"].tolist(),
+        y_hat.loc[mismatch_mask].tolist(),
+        strict=True,
+    ):
+        logging.info(
+            f"LOG: {sanitize_for_log(processor._sanitize_prompt_message(log_message))}"
+        )
+        logging.info(f"TRUE: {true_label} | PRED: {pred_label}")
 
 
 if __name__ == "__main__":
     main()
+
+__all__ = ["LlmProcessor", "LlmSchema", "LogCategory", "main"]

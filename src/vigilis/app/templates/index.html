@@ -6,6 +6,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Vigilis tiered hybrid log classification console">
     <title>Vigilis</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230c0c0c'/><text x='16' y='22' font-family='sans-serif' font-size='18' font-weight='700' text-anchor='middle' fill='%23B5A3FF'>V</text></svg>">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Space+Grotesk:wght@400;500;600;700&family=Outfit:wght@300;400;500;600;700&display=swap">
     <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
     <script src="/static/js/app.js?v={{ asset_version }}" nonce="{{ csp_nonce }}" defer></script>
 </head>
@@ -44,12 +48,12 @@
     </header>
 
     <main class="container">
-        <section class="panel panel--upload">
+        <section class="panel panel--upload" aria-labelledby="upload-panel-title">
             <div class="panel-inner">
                 <div class="panel-halftone" aria-hidden="true"></div>
                 <div class="panel-glow" aria-hidden="true"></div>
                 <div class="panel-header">
-                    <span class="panel-title">Upload Logs</span>
+                    <h2 id="upload-panel-title" class="panel-title">Upload Logs</h2>
                     <span class="badge badge-p">CSV · Max {{ max_csv_mb }}MB</span>
                 </div>
 
@@ -58,7 +62,7 @@
                         <span class="panel-halftone" aria-hidden="true"></span>
                         <span class="btn-halftone" aria-hidden="true"></span>
                         <input type="file" name="file" accept=".csv" required class="visually-hidden" id="file-input">
-                        <span class="upload-content">
+                        <span class="upload-content" aria-live="polite">
                             <span class="upload-crosshair" aria-hidden="true"></span>
                             <span class="upload-label" id="upload-text">Upload Log File</span>
                             <span class="upload-sub" id="upload-sub">CSV (source, log_message)</span>
@@ -69,7 +73,7 @@
                         <button type="button" id="clear-file-btn" class="btn-small btn-danger has-halftone is-hidden">
                             <span class="btn-halftone" aria-hidden="true"></span>
                             <span class="btn-ripple" aria-hidden="true"></span>
-                            <span class="btn-label">&times; Clear File</span>
+                            <span class="btn-label"><span aria-hidden="true">&times;</span> Clear File</span>
                         </button>
                         <button type="submit" class="btn-action has-halftone">
                             <span class="btn-halftone" aria-hidden="true"></span>
@@ -84,43 +88,43 @@
                     <div>ERROR_CODE: INPUT_FAILURE // {{ error }}</div>
                 </div>
                 {% endif %}
+
+                <div id="status-stepper" class="stepper-bar is-hidden" role="status" aria-live="polite">
+                    <span class="panel-halftone" aria-hidden="true"></span>
+                    <progress class="stepper-progress" aria-label="Classification progress"></progress>
+                    <div class="stepper-header">
+                        <div class="stepper-active-node">
+                            <span class="spinner" aria-hidden="true"></span>
+                            <span class="stepper-status-label">Labelling Logs…</span>
+                        </div>
+                        <div class="stepper-clock">
+                            <span>ELAPSED:</span>
+                            <span id="upload-status-timer">0.0s</span>
+                        </div>
+                    </div>
+                </div>
             </div>
         </section>
 
-        <div id="status-stepper" class="stepper-bar is-hidden" role="status" aria-live="polite">
-            <span class="panel-halftone" aria-hidden="true"></span>
-            <progress class="stepper-progress" aria-label="Classification progress"></progress>
-            <div class="stepper-header">
-                <div class="stepper-active-node">
-                    <span class="spinner" aria-hidden="true"></span>
-                    <span class="stepper-status-label">Labelling Logs…</span>
-                </div>
-                <div class="stepper-clock">
-                    <span>ELAPSED:</span>
-                    <span id="upload-status-timer">0.0s</span>
-                </div>
-            </div>
-        </div>
-
-        {% if results %}
-        <section class="panel panel--results">
+        {% if results is defined and results is not none %}
+        <section class="panel panel--results" aria-labelledby="results-panel-title">
             <div class="panel-inner">
                 <div class="panel-halftone" aria-hidden="true"></div>
                 <div class="panel-glow" aria-hidden="true"></div>
                 <div class="panel-header">
-                    <div class="data-title">
+                    <h2 id="results-panel-title" class="data-title">
                         {{ uploaded_filename }} <span class="count-pill">[{{ results|length }}]</span>
-                    </div>
+                    </h2>
                     <div class="panel-actions">
                         <a href="/" class="btn-small has-halftone">
                             <span class="btn-halftone" aria-hidden="true"></span>
                             <span class="btn-ripple" aria-hidden="true"></span>
-                            <span class="btn-label">&#8634; Reset</span>
+                            <span class="btn-label"><span aria-hidden="true">&#8634;</span> Reset</span>
                         </a>
                         <a href="data:text/csv;base64,{{ csv_data }}" download="{{ filename }}" class="btn-small has-halftone">
                             <span class="btn-halftone" aria-hidden="true"></span>
                             <span class="btn-ripple" aria-hidden="true"></span>
-                            <span class="btn-label">&darr; Download CSV</span>
+                            <span class="btn-label"><span aria-hidden="true">&darr;</span> Download CSV</span>
                         </a>
                     </div>
                 </div>
@@ -150,14 +154,15 @@
                 </div>
                 {% endif %}
 
-                <div class="table-scroller">
+                {% if results|length > 0 %}
+                <div class="table-scroller" tabindex="0" role="region" aria-label="Classification results">
                     <table>
                         <thead>
                             <tr>
-                                <th>ID</th>
-                                <th>Source_Origin</th>
-                                <th>Message_Content</th>
-                                <th>Label</th>
+                                <th scope="col">ID</th>
+                                <th scope="col">Source_Origin</th>
+                                <th scope="col">Message_Content</th>
+                                <th scope="col">Label</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -174,6 +179,9 @@
                         </tbody>
                     </table>
                 </div>
+                {% else %}
+                <div class="empty-state" role="status">No log rows found in the uploaded CSV.</div>
+                {% endif %}
             </div>
         </section>
         {% endif %}

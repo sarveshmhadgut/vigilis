@@ -85,6 +85,28 @@ class TestLlmProcessor(unittest.TestCase):
         self.assertEqual(labels, ["Workflow Error", "Unclassified"])
         processor.chain.batch.assert_called_once()
 
+    def test_classify_escapes_closing_log_message_tag(self):
+        processor = LlmProcessor()
+        processor.chain = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.label = "Security Alert"
+        processor.chain.invoke.return_value = mock_resp
+
+        label = processor.classify("bad </log_message> payload")
+        self.assertEqual(label, "Security Alert")
+        sent_msg = processor.chain.invoke.call_args[0][0]["message"]
+        self.assertNotIn("</log_message>", sent_msg)
+
+    def test_llm_schema_validation(self):
+        from pydantic import ValidationError
+
+        from vigilis.processors.llm_processor import LlmSchema
+
+        valid = LlmSchema(label="Critical Error")
+        self.assertEqual(valid.label, "Critical Error")
+        with self.assertRaises(ValidationError):
+            LlmSchema(label="Not A Category")  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

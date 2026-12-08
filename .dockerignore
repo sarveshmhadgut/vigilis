@@ -1,4 +1,5 @@
 __pycache__
+.DS_Store
 *.pyc
 *.pyo
 *.pyd
@@ -7,9 +8,19 @@ env/
 venv/
 .venv/
 .env
+.env.*
+*.pem
+*.key
+*.cert
+credentials.json
 .git
 .gitignore
+.github/
 .vscode
+monitoring/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
 files/artifacts/
 logs/
 notebooks/

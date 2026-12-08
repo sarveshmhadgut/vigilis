@@ -137,7 +137,7 @@ graph TD
   }
 }}%%
 flowchart TD
-    __start__([<p>__start__</p>]):::first
+    __start__(["__start__"]):::first
 
     subgraph Tier1 ["tier_1_regex (Deterministic Fast Path)"]
         REGEX_STEP["RegexProcessor.classify<br/><i>Scan 11 compiled rules</i>"]
@@ -167,7 +167,7 @@ flowchart TD
 
     RETURN_LABEL["Emit Classification Label<br/><i>Update Prometheus counters</i>"]
     RETURN_LABEL --> __end__
-    __end__([<p>__end__</p>]):::last
+    __end__(["__end__"]):::last
 
     style Tier1 fill:#000,stroke:#80FFEA,color:#C7C6F5
     style Tier2 fill:#000,stroke:#B5A3FF,color:#C7C6F5
@@ -263,6 +263,8 @@ curl -X POST http://localhost:8000/classify/batch \
 | :--- | :--- | :--- |
 | `GOOGLE_API_KEY` | Yes (for Tier 3 LLM) | Google AI Studio API key used by `ChatGoogleGenerativeAI` (`gemini-4-hydrogen`) |
 | `HF_TOKEN` | No | Optional Hugging Face read token for downloading `all-MiniLM-L6-v2` without rate limits |
+| `LANGCHAIN_TRACING_V2` | No | Enable LangSmith tracing (`true`/`false`) for Tier 3 LLM calls |
+| `LANGCHAIN_API_KEY` | No | LangSmith API key used when `LANGCHAIN_TRACING_V2` is enabled |
 
 ### Configuration (`config/params.yml`)
 

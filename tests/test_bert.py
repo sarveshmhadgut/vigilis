@@ -70,6 +70,24 @@ class TestBertProcessor(unittest.TestCase):
         label = self.processor.classify("msg")
         self.assertEqual(label, "Unclassified")
 
+    def test_classify_batch_empty_and_threshold_boundary(self):
+        self.assertEqual(self.processor.classify_batch([]), [])
+        self.mock_transformer.encode.return_value = [[0.1, 0.2]]
+        self.mock_clf.predict_proba.return_value = np.array([[0.5, 0.2, 0.1, 0.1, 0.1]])
+        self.mock_clf.classes_ = [0, 1, 2, 3, 4]
+        self.assertEqual(self.processor.classify_batch(["Edge"]), ["Critical Error"])
+
+    @patch("vigilis.processors.bert_processor.SentenceTransformer")
+    def test_load_models_rejects_outside_models_dir(self, mock_st):
+        from vigilis.processors.bert_processor import BertProcessor
+
+        with patch(
+            "vigilis.processors.bert_processor.load_yaml_config",
+            return_value={"bert": {"model_path": "../../etc/passwd"}},
+        ):
+            with self.assertRaises(ValueError):
+                BertProcessor()
+
 
 if __name__ == "__main__":
     unittest.main()
